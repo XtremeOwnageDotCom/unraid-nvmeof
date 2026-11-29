@@ -1,0 +1,4 @@
+#!/bin/bash
+# Pools are imported; zvols may still be appearing, rc.nvmeof waits for them.
+# Backgrounded so a slow zvol never holds up array start.
+nohup /etc/rc.d/rc.nvmeof start >/dev/null 2>&1 &

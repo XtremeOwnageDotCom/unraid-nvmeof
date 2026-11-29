@@ -1,0 +1,4 @@
+#!/bin/bash
+# Must finish before pools export: exported namespaces hold their zvols open.
+# Runs in the foreground on purpose (unlike the iSCSI plugin's clear).
+/etc/rc.d/rc.nvmeof stop

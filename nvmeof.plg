@@ -1,0 +1,110 @@
+<?xml version='1.0' standalone='yes'?>
+<!DOCTYPE PLUGIN [
+<!ENTITY name      "nvmeof">
+<!ENTITY author    "XtremeOwnageDotCom">
+<!ENTITY version   "2026.11.28">
+<!ENTITY repoURL   "https://github.com/XtremeOwnageDotCom/unraid-nvmeof">
+<!ENTITY pluginURL "https://raw.githubusercontent.com/XtremeOwnageDotCom/unraid-nvmeof/main/nvmeof.plg">
+<!ENTITY plugin    "/boot/config/plugins/&name;">
+]>
+
+<PLUGIN name="&name;"
+        author="&author;"
+        version="&version;"
+        pluginURL="&pluginURL;"
+        support="&repoURL;/issues"
+        icon="hdd-o"
+        min="7.0.0">
+
+<CHANGES>
+###2026.11.28
+- Initial release: kernel NVMe/TCP target (nvmet-tcp) built per Unraid kernel, nvmetcli, config persisted to flash and restored on array start.
+</CHANGES>
+
+<!-- Entity values for the CDATA scripts below (entities do not expand inside CDATA). -->
+<FILE Name="/tmp/nvmeof-plg.env">
+<INLINE>
+NAME="&name;"
+VERSION="&version;"
+REPO="&repoURL;"
+PLUGIN="&plugin;"
+</INLINE>
+</FILE>
+
+<!-- Install / boot: fetch userland + the nvmet-tcp build for the running kernel. -->
+<FILE Run="/bin/bash">
+<INLINE>
+<![CDATA[
+set -u
+. /tmp/nvmeof-plg.env
+KREL=$(uname -r)
+PKGS=$PLUGIN/packages
+mkdir -p "$PKGS/kmod"
+
+notify() { /usr/local/emhttp/webGui/scripts/notify -e "NVMe-oF" -s "$1" -d "$2" -i "$3" >/dev/null 2>&1; }
+
+# fetch <release-tag> <file> <dest-dir>: download once, verify .sha256 every time
+fetch() {
+  local url="$REPO/releases/download/$1/$2" dest="$3/$2"
+  if [[ -f $dest && -f $dest.sha256 ]] && (cd "$3" && sha256sum -c --status "$2.sha256"); then
+    return 0
+  fi
+  echo "Downloading $2 ..."
+  rm -f "$dest" "$dest.sha256"
+  curl -sSfL --retry 3 -o "$dest.part" "$url" || return 1
+  curl -sSfL --retry 3 -o "$dest.sha256" "$url.sha256" || { rm -f "$dest.part"; return 1; }
+  mv "$dest.part" "$dest"
+  if ! (cd "$3" && sha256sum -c --status "$2.sha256"); then
+    echo "Checksum mismatch for $2"; rm -f "$dest" "$dest.sha256"; return 1
+  fi
+}
+
+# userland
+USERPKG="nvmeof-$VERSION-x86_64-1.txz"
+if ! fetch "v$VERSION" "$USERPKG" "$PKGS"; then
+  echo "Failed to download $USERPKG"; rm -f /tmp/nvmeof-plg.env; exit 1
+fi
+find "$PKGS" -maxdepth 1 -name 'nvmeof-*-x86_64-1.txz*' ! -name "$USERPKG*" -delete
+upgradepkg --install-new "$PKGS/$USERPKG"
+
+# kernel module for this exact kernel
+KMOD="nvmeof-kmod-$KREL.tar.xz"
+if fetch "kmod-$KREL" "$KMOD" "$PKGS/kmod"; then
+  find "$PKGS/kmod" -maxdepth 1 -name 'nvmeof-kmod-*' ! -name "$KMOD*" -delete
+  tar -C / --no-overwrite-dir -xJf "$PKGS/kmod/$KMOD"
+  depmod -a "$KREL"
+  echo "nvmet-tcp installed for $KREL"
+else
+  echo "No nvmet-tcp build published for kernel $KREL"
+  notify "NVMe-oF: no module for $KREL" "The NVMe/TCP target is unavailable until a build for this kernel is published. Re-run the plugin install afterwards." alert
+fi
+
+# installed while the array is already up: start now instead of waiting for disks_mounted
+if grep -q '^mdState="STARTED"' /var/local/emhttp/var.ini 2>/dev/null; then
+  /etc/rc.d/rc.nvmeof start
+fi
+
+rm -f /tmp/nvmeof-plg.env
+echo "NVMe-oF plugin $VERSION installed."
+]]>
+</INLINE>
+</FILE>
+
+<!-- Removal: tear down the target, keep the saved config on flash. -->
+<FILE Run="/bin/bash" Method="remove">
+<INLINE>
+<![CDATA[
+KREL=$(uname -r)
+[[ -x /etc/rc.d/rc.nvmeof ]] && /etc/rc.d/rc.nvmeof stop
+modprobe -r nvmet-tcp 2>/dev/null
+for p in /var/lib/pkgtools/packages/nvmeof-*-x86_64-1 /var/log/packages/nvmeof-*-x86_64-1; do
+  [[ -e $p ]] && removepkg "${p##*/}"
+done
+rm -f "/lib/modules/$KREL/extra/nvmet-tcp.ko.xz"; depmod -a "$KREL"
+rm -rf /usr/local/emhttp/plugins/nvmeof /boot/config/plugins/nvmeof/packages
+echo "NVMe-oF plugin removed. Saved config kept in /boot/config/plugins/nvmeof/."
+]]>
+</INLINE>
+</FILE>
+
+</PLUGIN>

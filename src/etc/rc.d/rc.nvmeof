@@ -1,0 +1,115 @@
+#!/bin/bash
+# rc.nvmeof - kernel NVMe-oF target (nvmet + nvmet-tcp) for Unraid.
+#
+#   start    load nvmet-tcp, wait for backing devices, restore saved config
+#   stop     tear the target down so pools can export (does NOT save)
+#   restart  stop + start
+#   status   module state and current target tree
+#   persist  copy the live config to flash if it changed (called by the
+#            nvmetcli wrapper after every invocation)
+#
+# The live config lives in RAM at /etc/nvmet/config.json, the nvmetcli
+# default, so "saveconfig" with no argument works. The copy on flash is the
+# source of truth at boot. We never save on stop: if a namespace failed to
+# restore (missing zvol, say), saving would drop it from the config forever.
+
+CFG_DIR=/boot/config/plugins/nvmeof
+PERSIST=$CFG_DIR/config.json
+BACKUPS=$CFG_DIR/backups
+LIVE=/etc/nvmet/config.json
+MARKER=/var/run/nvmet-config-loaded        # democratic-csi configIsImportedFilePath
+LIB=/usr/local/lib/nvmeof
+DEVICE_WAIT=${NVMEOF_DEVICE_WAIT:-90}       # seconds to wait for zvols to appear
+
+log() { logger -t nvmeof -- "$*"; echo "nvmeof: $*"; }
+
+raw_nvmetcli() { PYTHONPATH=$LIB/python python3 $LIB/nvmetcli "$@"; }
+
+load_modules() {
+  if ! modprobe nvmet-tcp 2>/dev/null; then
+    log "nvmet-tcp module not available for kernel $(uname -r); TCP target disabled"
+    /usr/local/emhttp/webGui/scripts/notify -e "NVMe-oF" -s "NVMe-oF target not started" \
+      -d "No nvmet-tcp build for kernel $(uname -r). Reinstall the plugin once a build exists." \
+      -i alert >/dev/null 2>&1
+    return 1
+  fi
+}
+
+# Block-device paths every namespace in the config points at.
+config_devices() {
+  python3 -I -c '
+import json, sys
+try:
+    cfg = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+for s in cfg.get("subsystems", []):
+    for n in s.get("namespaces", []):
+        p = n.get("device", {}).get("path")
+        if p: print(p)
+' "$1"
+}
+
+wait_for_devices() {
+  local cfg=$1 missing deadline=$((SECONDS + DEVICE_WAIT))
+  udevadm settle -t 30 2>/dev/null
+  while :; do
+    missing=()
+    while read -r dev; do [[ -e $dev ]] || missing+=("$dev"); done < <(config_devices "$cfg")
+    ((${#missing[@]} == 0)) && return 0
+    if ((SECONDS >= deadline)); then
+      log "gave up waiting for ${#missing[@]} device(s): ${missing[*]}"
+      return 1
+    fi
+    sleep 2
+  done
+}
+
+start() {
+  load_modules || return 1
+  mkdir -p /etc/nvmet "$CFG_DIR"
+  [[ -s $PERSIST ]] && cp -f "$PERSIST" "$LIVE"
+  if [[ ! -s $LIVE ]]; then
+    log "no saved config; target is up and empty"
+    touch "$MARKER"
+    return 0
+  fi
+  wait_for_devices "$LIVE"
+  local out
+  out=$(raw_nvmetcli restore "$LIVE" 2>&1)
+  [[ -n $out ]] && while IFS= read -r l; do log "restore: $l"; done <<<"$out"
+  touch "$MARKER"
+  log "target started: $(ls /sys/kernel/config/nvmet/subsystems | wc -l) subsystem(s), $(ls /sys/kernel/config/nvmet/ports | wc -l) port(s)"
+}
+
+stop() {
+  rm -f "$MARKER"
+  [[ -d /sys/kernel/config/nvmet ]] || return 0
+  raw_nvmetcli clear >/dev/null 2>&1
+  log "target cleared"
+}
+
+status() {
+  if lsmod | grep -q '^nvmet_tcp'; then echo "nvmet-tcp: loaded"; else echo "nvmet-tcp: not loaded"; fi
+  [[ -f $MARKER ]] && echo "config: loaded" || echo "config: not loaded"
+  raw_nvmetcli ls
+}
+
+persist() {
+  [[ -s $LIVE ]] || return 0
+  cmp -s "$LIVE" "$PERSIST" && return 0
+  mkdir -p "$BACKUPS"
+  [[ -s $PERSIST ]] && cp -f "$PERSIST" "$BACKUPS/config-$(date +%Y%m%d-%H%M%S).json"
+  # keep the 20 newest backups
+  ls -1t "$BACKUPS"/config-*.json 2>/dev/null | tail -n +21 | xargs -r rm -f
+  cp -f "$LIVE" "$PERSIST.tmp" && mv -f "$PERSIST.tmp" "$PERSIST"
+}
+
+case "$1" in
+  start)   start ;;
+  stop)    stop ;;
+  restart) stop; start ;;
+  status)  status ;;
+  persist) persist ;;
+  *) echo "usage: $0 start|stop|restart|status|persist"; exit 1 ;;
+esac

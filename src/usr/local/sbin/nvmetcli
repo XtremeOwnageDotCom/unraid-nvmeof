@@ -1,0 +1,9 @@
+#!/bin/bash
+# nvmetcli with its own vendored configshell/pyparsing, so it never touches
+# the configshell_fb that targetcli (iSCSI plugin) uses. After every run the
+# live config is copied to flash if it changed, which is what makes
+# "saveconfig" from democratic-csi or an interactive session persistent.
+PYTHONPATH=/usr/local/lib/nvmeof/python python3 /usr/local/lib/nvmeof/nvmetcli "$@"
+rc=$?
+/etc/rc.d/rc.nvmeof persist >/dev/null 2>&1
+exit $rc

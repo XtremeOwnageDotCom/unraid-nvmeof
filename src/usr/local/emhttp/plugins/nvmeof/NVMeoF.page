@@ -1,0 +1,27 @@
+Menu="NetworkServices"
+Title="NVMe over Fabrics"
+Icon="hdd-o"
+Markdown="false"
+---
+<?php
+$krel   = php_uname('r');
+$loaded = trim(shell_exec("lsmod | grep -c '^nvmet_tcp'")) !== '0';
+$ready  = file_exists('/var/run/nvmet-config-loaded');
+$tree   = shell_exec('/etc/rc.d/rc.nvmeof status 2>&1 | tail -n +3');
+$cfg    = '/boot/config/plugins/nvmeof/config.json';
+?>
+<table class="tablesorter shift">
+<thead><tr><th>Item</th><th>State</th></tr></thead>
+<tbody>
+<tr><td>Kernel</td><td><?=htmlspecialchars($krel)?></td></tr>
+<tr><td>nvmet-tcp module</td><td><?=$loaded ? '<span class="green-text">loaded</span>' : '<span class="red-text">not loaded</span>'?></td></tr>
+<tr><td>Saved config restored</td><td><?=$ready ? 'yes' : 'no (array stopped or restore pending)'?></td></tr>
+<tr><td>Saved config</td><td><?=htmlspecialchars($cfg)?><?=file_exists($cfg) ? '' : ' (none yet)'?></td></tr>
+</tbody>
+</table>
+
+<p>Configure the target with <code>nvmetcli</code> from the Unraid terminal. Any
+<code>saveconfig</code> is copied to flash automatically and restored when the
+array starts.</p>
+
+<pre style="max-height:40em;overflow:auto"><?=htmlspecialchars($tree ?: '(target not loaded)')?></pre>

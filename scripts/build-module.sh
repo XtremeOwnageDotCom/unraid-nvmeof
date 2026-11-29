@@ -26,6 +26,7 @@ want_cc=$(sed -n 's/^CONFIG_CC_VERSION_TEXT="\(.*\)"$/\1/p' "$META/config")
 have_cc=$(gcc --version | head -1)
 [[ "$have_cc" == "$want_cc" ]] || echo "warn: Unraid built with '$want_cc', building with '$have_cc'" >&2
 
+mkdir -p "$WORK"
 cd "$WORK"
 if [[ ! -d "linux-$KVER" ]]; then
   base="https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x"

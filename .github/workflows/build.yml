@@ -17,7 +17,7 @@ on:
         default: ""
   push:
     branches: [main]
-    paths: ["kernel-meta/**", "scripts/build-module.sh"]
+    paths: ["kernel-meta/**", "scripts/build-module.sh", "scripts/package.sh", ".github/workflows/build.yml"]
     tags: ["v*"]
 
 permissions:
@@ -30,6 +30,9 @@ jobs:
     # Must match CONFIG_CC_VERSION_TEXT in Unraid's kernel config.
     # build-module.sh warns if it doesn't.
     container: gcc:15.2.0
+    defaults:
+      run:
+        shell: bash
     env:
       GH_API: https://api.github.com/repos/${{ github.repository }}
       GH_UPLOADS: https://uploads.github.com/repos/${{ github.repository }}
